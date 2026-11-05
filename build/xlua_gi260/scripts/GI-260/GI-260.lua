@@ -162,6 +162,15 @@ local config = {
     red_lower_aoa_deg = 9.0,
     red_upper_aoa_deg = 10.0,
     red_upper_alpha_margin_deg = 1.0,
+    -- 3D button caps (OBJ ANIM_trans on laminar/gi260/button_L_pressed / button_R_pressed)
+    button_press_seconds = 0.04,
+    button_release_seconds = 0.08,
+    button_min_press_seconds = 0.10,
+    -- gi260_pick.lua: 0 off, 1 auto (yields to native clicks), 2 always.
+    pick_mode = 1,
+    pick_pass_misses = 0,
+    pick_debug = 0,
+    pick_inject_marker = "laminar/gi260"
 }
 
 local dr = {}
@@ -173,6 +182,7 @@ local atlas = nil
 local avionic = nil
 local popup_avionic = nil
 local flight_loop = nil
+local pick = nil
 local popup_visible = false
 local draw_context = "3d"
 
@@ -190,6 +200,13 @@ local state = {
     is_muted = false,
     test_button_pressed = false,
     mute_button_pressed = false,
+    -- 3D cap travel 0..1 (L = TEST, R = MUTE) and the remaining minimum press
+    button_L_travel = 0.0,
+    button_R_travel = 0.0,
+    button_L_hold = 0.0,
+    button_R_hold = 0.0,
+    button_L_was_pressed = false,
+    button_R_was_pressed = false,
     startup_audio_delay_initialized = false,
     power_up_red_on_beep_played = false,
     power_up_red_off_beep_played = false,
@@ -574,6 +591,14 @@ local function read_unit_pitch_in_acf()
     return state.unit_pitch_in_acf
 end
 
+local function read_button_L_pressed()
+    return state.button_L_travel
+end
+
+local function read_button_R_pressed()
+    return state.button_R_travel
+end
+
 local function read_xlua_loaded()
     return state.xlua_loaded
 end
@@ -589,6 +614,8 @@ local function register_custom_datarefs()
     custom_dr.beep_gain = register_float_dataref(DREF_PREFIX .. "audio/beep_gain", read_beep_gain)
     custom_dr.popup_visible = register_int_dataref(DREF_PREFIX .. "popup_visible", read_popup_visible)
     custom_dr.unit_pitch_in_acf = register_float_dataref(DREF_PREFIX .. "unit_pitch_in_acf", read_unit_pitch_in_acf)
+    custom_dr.button_L_pressed = register_float_dataref(DREF_PREFIX .. "button_L_pressed", read_button_L_pressed)
+    custom_dr.button_R_pressed = register_float_dataref(DREF_PREFIX .. "button_R_pressed", read_button_R_pressed)
 end
 
 local function unregister_custom_datarefs()
@@ -1143,6 +1170,12 @@ local function reset_runtime_state()
     state.is_muted = false
     state.test_button_pressed = false
     state.mute_button_pressed = false
+    state.button_L_travel = 0.0
+    state.button_R_travel = 0.0
+    state.button_L_hold = 0.0
+    state.button_R_hold = 0.0
+    state.button_L_was_pressed = false
+    state.button_R_was_pressed = false
     state.startup_audio_delay_initialized = false
     state.power_up_red_on_beep_played = false
     state.power_up_red_off_beep_played = false
@@ -1254,12 +1287,51 @@ local function update_indicator_state(elapsed)
     update_audio_alert_state()
 end
 
+-- Moves one 3D button cap toward pressed (1) or released (0) at a constant
+-- rate. A press is held for at least button_min_press_seconds, so a click
+-- shorter than one frame still shows the full stroke.
+local function step_button_travel(side, pressed, elapsed)
+    local travel_key = "button_" .. side .. "_travel"
+    local hold_key = "button_" .. side .. "_hold"
+    local was_key = "button_" .. side .. "_was_pressed"
+    if pressed and not state[was_key] then
+        state[hold_key] = config.button_min_press_seconds
+    end
+    state[was_key] = pressed
+    state[hold_key] = math.max(0.0, state[hold_key] - elapsed)
+
+    local target = (pressed or state[hold_key] > 0.0) and 1.0 or 0.0
+    local travel = state[travel_key]
+    if target > travel then
+        local step = (config.button_press_seconds > 0.0) and elapsed / config.button_press_seconds or 1.0
+        travel = math.min(target, travel + step)
+    elseif target < travel then
+        local step = (config.button_release_seconds > 0.0) and elapsed / config.button_release_seconds or 1.0
+        travel = math.max(target, travel - step)
+    end
+    state[travel_key] = travel
+end
+
+local function update_button_travel(elapsed)
+    step_button_travel("L", state.test_button_pressed, elapsed)
+    step_button_travel("R", state.mute_button_pressed, elapsed)
+end
+
 local function tick_callback(elapsed_since_last_call, elapsed_since_last_loop, counter, refcon)
     local elapsed = elapsed_since_last_call or elapsed_since_last_loop or 0.016
     elapsed = clamp(elapsed, 0.001, 0.1)
     state.xlua_heartbeat = state.xlua_heartbeat + 1
     update_indicator_state(elapsed)
     update_beep_events(elapsed)
+    update_button_travel(elapsed)
+    if pick ~= nil then
+        local ok, err = pcall(pick.update)
+        if not ok then
+            log("3D clicks stopped: " .. tostring(err))
+            pcall(pick.disable)
+            pick = nil
+        end
+    end
     return -1
 end
 
@@ -1640,6 +1712,20 @@ function XPluginStart()
     register_custom_datarefs()
     create_commands()
     load_atlas()
+
+    -- Mouse clicks on the 3D unit. X-Plane only picks manipulators in the
+    -- aircraft's own cockpit object, so gi260_pick.lua picks GI-260.obj itself.
+    local ok_pick, pick_chunk, pick_error = pcall(loadfile, join_path(asset_dir, "gi260_pick.lua"))
+    if ok_pick and type(pick_chunk) == "function" then
+        if setfenv and getfenv then setfenv(pick_chunk, getfenv(1)) end
+        ok_pick, pick = pcall(pick_chunk)
+    end
+    if ok_pick and type(pick) == "table" then
+        pick.init({ log = log }, config)
+    else
+        log("click module load FAILED, no 3D clicks: " .. tostring(pick_error or pick or pick_chunk))
+        pick = nil
+    end
     return true
 end
 
@@ -1694,11 +1780,18 @@ function XPluginEnable()
         refcon = nil
     })
     XPLMScheduleFlightLoop(flight_loop, -1, true)
+
+    if pick ~= nil then
+        local ok, err = pcall(pick.load, join_path(asset_dir, "3D/GI-260.obj"), aircraft_acf_path)
+        if ok then ok, err = pcall(pick.enable) end
+        if not ok then log("3D clicks FAILED: " .. tostring(err)) end
+    end
     return true
 end
 
 function XPluginDisable()
     log("XPluginDisable")
+    if pick ~= nil then pcall(pick.disable) end
     if flight_loop then
         XPLMDestroyFlightLoop(flight_loop)
         flight_loop = nil

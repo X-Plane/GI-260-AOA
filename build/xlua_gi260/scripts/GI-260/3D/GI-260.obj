@@ -6346,10 +6346,16 @@ IDX	4689
 			TRIS	4848 72
 			ATTR_no_cockpit
 			ATTR_manip_command hand laminar/gi260/button_R_press_CMD GI260 MUTE
-			TRIS	4920 570
+			ANIM_begin
+			ANIM_trans	0	0	0	0	-0.000717	0.000717	0	1	laminar/gi260/button_R_pressed
+				TRIS	4920 570
+			ANIM_end
 			ATTR_manip_none
 			ATTR_manip_command hand laminar/gi260/button_L_press_CMD GI260 TEST
-			TRIS	15522 570
+			ANIM_begin
+			ANIM_trans	0	0	0	0	-0.000717	0.000717	0	1	laminar/gi260/button_L_pressed
+				TRIS	15522 570
+			ANIM_end
 			ATTR_manip_none
 	ANIM_end
 
