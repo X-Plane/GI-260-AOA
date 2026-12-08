@@ -84,6 +84,23 @@ Vso_current = acf_Vso * sqrt(current_mass / max_mass)
 Vref_target = 1.3 * Vso_current
 ```
 
+Aircraft authors can replace the two Plane Maker values in the xLua package's
+`config.ini` (`[AircraftReference]`): `aircraft_vso_kts` above 0 is used instead
+of `acf_Vso`, and `aircraft_warning_aoa_deg` above 0 instead of
+`acf_stall_warn_alpha`, for the whole session. 0 (shipped) reads the acf value
+every frame. Each value in use is logged once at start, with what the acf says:
+
+```text
+[GI260 XLua2] config override: aircraft_vso_kts = 48.0 kt from config.ini replaces acf_Vso (acf says 40.0 kt)
+```
+
+Up to v1.0.1 the shipped `aircraft_warning_aoa_deg` was 10.0 and was never used.
+An old `config.ini` kept with a newer script would now apply it, so that case
+adds a second Log.txt line saying so; set it to 0 to use the acf value.
+A value below 0 is ignored, with a Log.txt line.
+
+The XPLM plugin variant does not have this override.
+
 The live display is not a simple IAS comparison. The ladder uses a normalized
 speed/Vso lift-reserve proxy, stall-warning ratio, and ground lift support:
 
@@ -109,7 +126,7 @@ alternating red chevrons.
 Validation failures include:
 
 - Missing IAS dataref.
-- Invalid `acf_Vso`, including less than 5 kt or greater than 800 kt.
+- Invalid `acf_Vso` (or `aircraft_vso_kts` override), including less than 5 kt or greater than 800 kt.
 - Missing/invalid current mass or max mass.
 - Impossible current/max weight ratio.
 - Invalid weight-adjusted Vso.
@@ -206,7 +223,7 @@ Common configurable items:
 - Smoothing.
 - Startup sweep timing.
 - TEST duration.
-- Aircraft fallback Vso/stall-alpha values.
+- Aircraft Vso / stall-warning-alpha overrides (xLua package; 0 = use the acf values).
 - Approach speed multiplier.
 - Ladder thresholds and hysteresis.
 - xLua Panel Graphics brightness and LED alignment.

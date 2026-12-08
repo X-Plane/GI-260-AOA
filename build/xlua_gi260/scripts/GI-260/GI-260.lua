@@ -146,7 +146,7 @@ local config = {
     element_bbox_top_px = 451.0,
     element_bbox_bottom_px = 1755.0,
     aircraft_vso_kts = 0.0,
-    aircraft_warning_aoa_deg = 10.0,
+    aircraft_warning_aoa_deg = 0.0,
     normalized_zero_aoa_deg = 0.0,
     approach_speed_vso_multiplier = 1.3,
     module_hysteresis_deg = 0.2,
@@ -257,6 +257,11 @@ local state = {
 local function log(msg)
     print("[GI260 XLua2] " .. tostring(msg))
 end
+
+-- Aircraft-author overrides from config.ini: a value above 0 replaces the
+-- acf value for the whole session (config.ini is read once, at start).
+-- 0 = read the acf value every frame, as before.
+local override = { vso = false, warn_alpha = false }
 
 local function clamp(v, lo, hi)
     if v ~= v then return lo end
@@ -798,8 +803,12 @@ end
 
 local function read_aircraft_reference_values()
     state.on_ground = read_on_ground()
-    config.aircraft_vso_kts = getf(dr.vso, config.aircraft_vso_kts)
-    config.aircraft_warning_aoa_deg = getf(dr.stall_warn_alpha, config.aircraft_warning_aoa_deg)
+    if not override.vso then
+        config.aircraft_vso_kts = getf(dr.vso, config.aircraft_vso_kts)
+    end
+    if not override.warn_alpha then
+        config.aircraft_warning_aoa_deg = getf(dr.stall_warn_alpha, config.aircraft_warning_aoa_deg)
+    end
     state.empty_mass_kg = getf(dr.empty_mass, state.empty_mass_kg)
     state.fuel_mass_kg = getf(dr.fuel_mass, state.fuel_mass_kg)
     state.payload_mass_kg = getf(dr.payload_mass, state.payload_mass_kg)
@@ -902,8 +911,8 @@ local function validate_sources(raw_ias)
         reason = "missing IAS dataref"
     elseif raw_ias ~= raw_ias or raw_ias > 1000.0 then
         reason = string.format("bad IAS value %.1f kt", raw_ias)
-    elseif dr.vso == nil or config.aircraft_vso_kts ~= config.aircraft_vso_kts or config.aircraft_vso_kts < 5.0 or config.aircraft_vso_kts > 800.0 then
-        reason = string.format("bad acf_Vso %.1f kt", config.aircraft_vso_kts)
+    elseif (dr.vso == nil and not override.vso) or config.aircraft_vso_kts ~= config.aircraft_vso_kts or config.aircraft_vso_kts < 5.0 or config.aircraft_vso_kts > 800.0 then
+        reason = string.format(override.vso and "bad aircraft_vso_kts %.1f kt (config.ini)" or "bad acf_Vso %.1f kt", config.aircraft_vso_kts)
     elseif state.current_mass_kg <= 0.0 or state.max_mass_kg <= 0.0 then
         reason = string.format("bad mass current/max %.1f/%.1f kg", state.current_mass_kg, state.max_mass_kg)
     else
@@ -916,9 +925,9 @@ local function validate_sources(raw_ias)
             reason = "missing stall_warning_ratio dataref"
         elseif state.stall_warning_ratio ~= state.stall_warning_ratio then
             reason = "bad stall_warning_ratio"
-        elseif dr.stall_warn_alpha == nil or config.aircraft_warning_aoa_deg ~= config.aircraft_warning_aoa_deg
+        elseif (dr.stall_warn_alpha == nil and not override.warn_alpha) or config.aircraft_warning_aoa_deg ~= config.aircraft_warning_aoa_deg
             or config.aircraft_warning_aoa_deg <= config.normalized_zero_aoa_deg + 0.1 or config.aircraft_warning_aoa_deg > 90.0 then
-            reason = string.format("bad stall warning alpha %.1f deg", config.aircraft_warning_aoa_deg)
+            reason = string.format(override.warn_alpha and "bad aircraft_warning_aoa_deg %.1f deg (config.ini)" or "bad stall warning alpha %.1f deg", config.aircraft_warning_aoa_deg)
         elseif approach_aoa_deg() <= config.normalized_zero_aoa_deg or approach_aoa_deg() >= critical_aoa_deg() then
             reason = string.format("bad approach alpha %.1f deg", approach_aoa_deg())
         elseif dr.flap_ratio == nil then
@@ -1689,6 +1698,33 @@ local function unregister_commands()
     command_handlers_registered = false
 end
 
+-- One Log.txt line per overridden value, for debugging: the custom value
+-- and what the acf says at start (the acf value is no longer used).
+local function apply_reference_overrides()
+    override.vso = config.aircraft_vso_kts > 0.0
+    override.warn_alpha = config.aircraft_warning_aoa_deg > 0.0
+    if override.vso then
+        log(string.format("config override: aircraft_vso_kts = %.1f kt from config.ini replaces acf_Vso (%s)",
+            config.aircraft_vso_kts, dr.vso and string.format("acf says %.1f kt", getf(dr.vso, 0.0)) or "acf_Vso not found"))
+    end
+    if override.warn_alpha then
+        log(string.format("config override: aircraft_warning_aoa_deg = %.1f deg from config.ini replaces acf_stall_warn_alpha (%s)",
+            config.aircraft_warning_aoa_deg, dr.stall_warn_alpha and string.format("acf says %.1f deg", getf(dr.stall_warn_alpha, 0.0)) or "acf_stall_warn_alpha not found"))
+        -- 10.0 was the shipped value up to v1.0.1, when it was never used:
+        -- an old config.ini kept with a new script lands here by accident.
+        if config.aircraft_warning_aoa_deg == 10.0 then
+            log("config override: 10.0 was the old shipped aircraft_warning_aoa_deg; set it to 0 to use the aircraft's own stall warn alpha")
+        end
+    end
+    -- below 0 is not an override; say so, as it is most likely a typo
+    if config.aircraft_vso_kts < 0.0 then
+        log(string.format("config: aircraft_vso_kts = %.1f ignored (0 = use acf_Vso, above 0 = override)", config.aircraft_vso_kts))
+    end
+    if config.aircraft_warning_aoa_deg < 0.0 then
+        log(string.format("config: aircraft_warning_aoa_deg = %.1f ignored (0 = use acf_stall_warn_alpha, above 0 = override)", config.aircraft_warning_aoa_deg))
+    end
+end
+
 function XPluginStart()
     log("XPluginStart")
     state.xlua_loaded = 1
@@ -1697,6 +1733,7 @@ function XPluginStart()
     update_alignment_from_bbox()
     validate_module_thresholds()
     initialize_datarefs()
+    apply_reference_overrides()
     register_custom_datarefs()
     create_commands()
     load_atlas()
