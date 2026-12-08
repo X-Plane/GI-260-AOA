@@ -162,11 +162,7 @@ local config = {
     red_lower_aoa_deg = 9.0,
     red_upper_aoa_deg = 10.0,
     red_upper_alpha_margin_deg = 1.0,
-    -- 3D button caps (OBJ ANIM_trans on laminar/gi260/button_L_pressed / button_R_pressed)
-    button_press_seconds = 0.04,
-    button_release_seconds = 0.08,
-    button_min_press_seconds = 0.10,
-    -- gi260_pick.lua: 0 off, 1 auto (yields to native clicks), 2 always.
+    -- gi260_pick.lua: 0 off, 1 auto (yields to native clicks), 2 also when the slot is ticked clickable.
     pick_mode = 1,
     pick_pass_misses = 0,
     pick_debug = 0,
@@ -183,6 +179,10 @@ local avionic = nil
 local popup_avionic = nil
 local flight_loop = nil
 local pick = nil
+-- gi260_motion.lua (the E5 project's efd_motion.lua, copied unchanged): the
+-- shared eased key feel; one press per 3D button cap
+local Motion = nil
+local caps = {}
 local popup_visible = false
 local draw_context = "3d"
 
@@ -200,13 +200,9 @@ local state = {
     is_muted = false,
     test_button_pressed = false,
     mute_button_pressed = false,
-    -- 3D cap travel 0..1 (L = TEST, R = MUTE) and the remaining minimum press
+    -- 3D cap travel 0..1 (L = TEST, R = MUTE)
     button_L_travel = 0.0,
     button_R_travel = 0.0,
-    button_L_hold = 0.0,
-    button_R_hold = 0.0,
-    button_L_was_pressed = false,
-    button_R_was_pressed = false,
     startup_audio_delay_initialized = false,
     power_up_red_on_beep_played = false,
     power_up_red_off_beep_played = false,
@@ -1172,10 +1168,8 @@ local function reset_runtime_state()
     state.mute_button_pressed = false
     state.button_L_travel = 0.0
     state.button_R_travel = 0.0
-    state.button_L_hold = 0.0
-    state.button_R_hold = 0.0
-    state.button_L_was_pressed = false
-    state.button_R_was_pressed = false
+    -- caps at rest, no motion (a new press starts up)
+    if Motion then caps.L, caps.R = Motion.press(), Motion.press() end
     state.startup_audio_delay_initialized = false
     state.power_up_red_on_beep_played = false
     state.power_up_red_off_beep_played = false
@@ -1287,29 +1281,20 @@ local function update_indicator_state(elapsed)
     update_audio_alert_state()
 end
 
--- Moves one 3D button cap toward pressed (1) or released (0) at a constant
--- rate. A press is held for at least button_min_press_seconds, so a click
--- shorter than one frame still shows the full stroke.
+-- Moves one 3D button cap (eased, gi260_motion.lua): down while pressed, and a
+-- full press for a click shorter than a frame. Without the module: no motion.
 local function step_button_travel(side, pressed, elapsed)
-    local travel_key = "button_" .. side .. "_travel"
-    local hold_key = "button_" .. side .. "_hold"
-    local was_key = "button_" .. side .. "_was_pressed"
-    if pressed and not state[was_key] then
-        state[hold_key] = config.button_min_press_seconds
+    local cap = caps[side]
+    if cap then
+        state["button_" .. side .. "_travel"] = cap:update(elapsed, pressed)
+    else
+        state["button_" .. side .. "_travel"] = pressed and 1.0 or 0.0
     end
-    state[was_key] = pressed
-    state[hold_key] = math.max(0.0, state[hold_key] - elapsed)
+end
 
-    local target = (pressed or state[hold_key] > 0.0) and 1.0 or 0.0
-    local travel = state[travel_key]
-    if target > travel then
-        local step = (config.button_press_seconds > 0.0) and elapsed / config.button_press_seconds or 1.0
-        travel = math.min(target, travel + step)
-    elseif target < travel then
-        local step = (config.button_release_seconds > 0.0) and elapsed / config.button_release_seconds or 1.0
-        travel = math.max(target, travel - step)
-    end
-    state[travel_key] = travel
+-- a press began: the cap shows it even if it is released in the same frame
+local function hit_cap(side)
+    if caps[side] then caps[side]:hit() end
 end
 
 local function update_button_travel(elapsed)
@@ -1593,6 +1578,7 @@ local function apply_popup_native_aspect()
 end
 
 local function begin_test_button()
+    hit_cap("L")
     state.test_button_pressed = true
     state.unpowered_test_held = 0.0
     state.unpowered_test_beep_queued = false
@@ -1623,6 +1609,7 @@ local function touch_event_cb(identifier, status, x, y, dx, dy, button, ref)
         end
     elseif identifier == 2 then
         if status == XPLMMouseStatus.xplm_MouseDown then
+            hit_cap("R")
             state.mute_button_pressed = true
         elseif status == XPLMMouseStatus.xplm_MouseUp then
             if state.mute_button_pressed then
@@ -1669,6 +1656,7 @@ end
 
 local function command_mute(cmd, phase, ref)
     if phase == XPLMCommandPhase.xplm_CommandBegin then
+        hit_cap("R")
         state.mute_button_pressed = true
         press_mute_button()
     elseif phase == XPLMCommandPhase.xplm_CommandEnd then
@@ -1713,8 +1701,21 @@ function XPluginStart()
     create_commands()
     load_atlas()
 
-    -- Mouse clicks on the 3D unit. X-Plane only picks manipulators in the
-    -- aircraft's own cockpit object, so gi260_pick.lua picks GI-260.obj itself.
+    -- the 3D button caps' eased motion (shared with the other devices)
+    local ok_motion, motion_chunk, motion_error = pcall(loadfile, join_path(asset_dir, "gi260_motion.lua"))
+    if ok_motion and type(motion_chunk) == "function" then
+        ok_motion, Motion = pcall(motion_chunk)
+    end
+    if ok_motion and type(Motion) == "table" and Motion.press then
+        caps.L, caps.R = Motion.press(), Motion.press()
+    else
+        log("motion module load FAILED, 3D buttons move without easing: "
+            .. tostring(motion_error or Motion or motion_chunk))
+        Motion = nil
+    end
+
+    -- Mouse clicks on the 3D unit: X-Plane's own when the slot is ticked
+    -- clickable; otherwise gi260_pick.lua picks GI-260.obj itself.
     local ok_pick, pick_chunk, pick_error = pcall(loadfile, join_path(asset_dir, "gi260_pick.lua"))
     if ok_pick and type(pick_chunk) == "function" then
         if setfenv and getfenv then setfenv(pick_chunk, getfenv(1)) end

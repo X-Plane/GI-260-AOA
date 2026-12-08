@@ -295,6 +295,7 @@ Your Aircraft/
         GI-260/
           GI-260.lua
           gi260_pick.lua
+          gi260_motion.lua
           config.ini
           3D/
           Textures/
@@ -320,7 +321,9 @@ Use Plane Maker to add the object:
 
 5. Place and pitch the device as needed. Keep it an ordinary object: do not
    mark it as the aircraft's cockpit object.
-6. Save the aircraft.
+6. Tick **clickable** for the object (X-Plane 12.4.4 or later). The TEST and
+   MUTE click regions are then ready.
+7. Save the aircraft.
 
 ![GI260 xLua 2.0 integration flow](GI260-git-flowchart.png)
 
@@ -329,29 +332,29 @@ aircraft `*_vrconfig.txt`.
 
 ### Button Clicks
 
-X-Plane only picks OBJ manipulators in the aircraft's single cockpit object
-(`_obj_flags` bit 2048; OBJ8 spec: only triangles in the cockpit object can be
-in the manipulation plane). `GI-260.obj` is attached as an ordinary object, so
-X-Plane ignores its TEST/MUTE manipulators. `ATTR_cockpit_device` is not the
-cause; the display works either way.
+With **clickable** ticked for `GI-260.obj` in Plane Maker (`_obj_flags` bit
+16384, X-Plane 12.4.4 or later), X-Plane clicks the TEST and MUTE buttons
+itself, like any cockpit control: the green click-spot boxes show, and the
+host aircraft keeps its own cockpit object and clicks. Several attached
+objects can be clickable at the same time.
 
-`gi260_pick.lua` (the G5 / GI 275 / GTX 327 compatibility-mode picker) fills
-the gap. At load it reads the button manipulators from `GI-260.obj`, applies
-the OBJ animation (the 180 degree flip and the `unit_pitch_in_acf` tilt) and
-the `.acf` slot offset and rotation. Every frame it lays one small invisible
-window over the projected buttons and ray-picks mouse clicks against the
-button triangles. Nothing outside that window is covered, and the host keeps
-its own cockpit object and clicks.
+`gi260_pick.lua` is the fallback for an aircraft whose GI260 object is not
+ticked clickable, and for older X-Plane versions. At load it reads the button
+manipulators from `GI-260.obj`, applies the OBJ animation (the 180 degree flip
+and the `unit_pitch_in_acf` tilt) and the `.acf` slot offset and rotation.
+Every frame it lays one small invisible window over the projected buttons and
+ray-picks mouse clicks against the button triangles.
 
-- No green click-spot box shows on the GI260. That is expected:
-  `show_panel_click_spots` only shows native cockpit-object manipulators.
-- The picker switches itself off for a slot X-Plane can already click: the
-  slot is the cockpit object (as in the Concorde), or the host cockpit object
-  already contains `laminar/gi260` manipulators.
-- `[Clicks]` in `config.ini`: `pick_mode` (0 off, 1 auto, 2 always),
-  `pick_pass_misses`, `pick_debug`.
-- Limits: 3D cockpit view only (no VR controllers or external views), and host
-  geometry in front of the unit does not block a click.
+- The picker stands aside wherever X-Plane clicks the unit itself, so a click
+  never fires twice: the slot is ticked clickable, the slot is the cockpit
+  object (as in the Concorde), or the host cockpit object already contains
+  `laminar/gi260` manipulators. `Log.txt` names the reason.
+- `[Clicks]` in `config.ini`: `pick_mode` (0 off, 1 auto, 2 also when the slot
+  is ticked clickable, for X-Plane versions before 12.4.4), `pick_pass_misses`,
+  `pick_debug`.
+- Fallback limits: 3D cockpit view only (no VR controllers or external views),
+  no green click-spot box, and host geometry in front of the unit does not
+  block a click.
 
 ## xLua Package Notes
 
@@ -372,14 +375,17 @@ panel_y = (1 - material_y / atlas_height) * panel_height
   driven by `laminar/gi260/button_L_pressed` (TEST) and `button_R_pressed`
   (MUTE), 0 to 1. The Lua eases them from the button state, so the 3D
   buttons, the commands and the popup touch zones all move the caps.
-  Timings are in `config.ini` (`button_press_seconds`,
-  `button_release_seconds`, `button_min_press_seconds`). These two ANIM blocks
+  The motion is `gi260_motion.lua`, the shared eased key feel of the Laminar
+  avionics (copied unchanged; tuning at its top): ease in and out, a full
+  press even for a click shorter than a frame, no jumps on fast repeat
+  clicks, and the same look at any frame rate. These two ANIM blocks
   were added by hand after the XPlane2Blender export; recreate them in Blender
   (0 to 1 on the dataref, local offset `0 -0.000717 0.000717`) before
   re-exporting, or the press animation is lost.
-- The button meshes contain OBJ manipulators for the `laminar/gi260` commands.
-  On a normal aircraft they are clicked through `gi260_pick.lua` (see Button
-  Clicks); they are native only where `GI-260.obj` is the cockpit object.
+- The button meshes contain OBJ manipulators for the `laminar/gi260` commands
+  (`button_L_press_CMD`, `button_R_press_CMD`, always registered). X-Plane
+  clicks them natively when the object is ticked clickable; otherwise
+  `gi260_pick.lua` does (see Button Clicks).
 
 ## Real-Unit Correspondence
 
@@ -410,8 +416,6 @@ equivalent.
 - xLua 2.0 Panel Graphics support is tied to X-Plane preview/internal builds at
   the time of this work.
 - xLua integration exposes audio event datarefs instead of playing sound.
-- 3D button clicks are plugin-picked (see Button Clicks): no green click-spot
-  box, and no VR controller support.
 - VRCONFIG integration is intentionally not part of the current package because
   preview builds can misreport unrelated aircraft manipulator errors when a
   custom cockpit-device object is attached.

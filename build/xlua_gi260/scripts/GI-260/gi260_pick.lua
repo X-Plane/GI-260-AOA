@@ -15,9 +15,11 @@ therefore ignored by X-Plane, and this module emulates them:
     commands, triangles with the static part of their animation).
   * The .acf is read for the slot(s) that attach GI-260.obj: offset, rotation,
     hide dataref. Plugin picking switches itself off for a slot that X-Plane
-    can already pick natively (the slot IS the cockpit object, or the host
-    cockpit object already carries the unit's click regions), so nothing ever
-    fires twice.
+    can already pick natively (the slot IS the cockpit object, the slot is
+    ticked "clickable" in Plane Maker (_obj_flags 16384, X-Plane 12.4.4), or
+    the host cockpit object already carries the unit's click regions), so
+    nothing ever fires twice. Picking is the fallback for aircraft whose slot
+    is not ticked clickable and for older X-Plane versions.
   * Every frame the manipulator groups (one for the GI 260: TEST and MUTE sit
     in one ANIM block of GI-260.obj) are projected with
     the 3D-cockpit camera; one small, invisible, undecorated window is laid
@@ -810,6 +812,10 @@ function P.load(obj_path, acf_path)
         }
         if (flags % 4096) >= 2048 then
             s.on, s.why = false, "slot is the cockpit object (native clicks)"
+        elseif (flags % 32768) >= 16384 and config.pick_mode ~= 2 then
+            -- Plane Maker's "clickable" box (12.4.4: an attached object's
+            -- manipulators are then X-Plane's own; picking too would fire twice)
+            s.on, s.why = false, "slot is ticked clickable (native clicks)"
         elseif injected and config.pick_mode ~= 2 then
             s.on, s.why = false, "cockpit object already has the unit's click regions"
         end
